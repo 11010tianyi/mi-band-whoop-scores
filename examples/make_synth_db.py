@@ -9,6 +9,11 @@ import random
 import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+# Wall-clock timezone for the synthetic timestamps; must match LOCAL_TZ in
+# whoop_scores.py, or the worked example in FORMULAS.md will not reproduce.
+LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
 random.seed(42)
 OUT = str(Path(__file__).resolve().parent / "synth_health.db")
@@ -39,7 +44,7 @@ CREATE TABLE sport_records (
 """)
 
 def ts(d, hh, mm):
-    return int(datetime(d.year, d.month, d.day, hh, mm).timestamp())
+    return int(datetime(d.year, d.month, d.day, hh, mm, tzinfo=LOCAL_TZ).timestamp())
 
 # One ride on 2026-11-14, 21:18, 46 min — the recovery-hours example.
 RIDE_DAY = date(2026, 11, 14)
@@ -72,11 +77,11 @@ while d <= END:
         bed_h, bed_m = random.choice([(23, 25), (23, 30), (23, 45), (0, 5), (0, 20)])
         wake_h, wake_m = random.choice([(7, 5), (7, 11), (7, 26), (7, 40)])
         prev = d - timedelta(days=1)
-        bed = int(datetime(prev.year, prev.month, prev.day, bed_h, bed_m).timestamp())
-        wake = int(datetime(d.year, d.month, d.day, wake_h, wake_m).timestamp())
+        bed = int(datetime(prev.year, prev.month, prev.day, bed_h, bed_m, tzinfo=LOCAL_TZ).timestamp())
+        wake = int(datetime(d.year, d.month, d.day, wake_h, wake_m, tzinfo=LOCAL_TZ).timestamp())
         if d == END:
-            bed = int(datetime(prev.year, prev.month, prev.day, 23, 45).timestamp())
-            wake = int(datetime(d.year, d.month, d.day, 7, 20).timestamp())
+            bed = int(datetime(prev.year, prev.month, prev.day, 23, 45, tzinfo=LOCAL_TZ).timestamp())
+            wake = int(datetime(d.year, d.month, d.day, 7, 20, tzinfo=LOCAL_TZ).timestamp())
         dur = (wake - bed) // 60 - random.randint(10, 30)
         deep = random.randint(95, 135)
         rem = random.randint(85, 120)

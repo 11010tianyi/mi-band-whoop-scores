@@ -51,8 +51,14 @@ import argparse
 import json
 import sqlite3
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+# The timezone the synced data is recorded in (dates in health.db are local
+# dates). Day boundaries, the noon cut-off for night sleep, and all displayed
+# times use this. Change it if your data is recorded in another timezone.
+LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
 DEFAULT_DB = Path(__file__).resolve().parent / "data" / "health.db"
 
@@ -66,7 +72,21 @@ NO_SESSION_REF_HOUR = 20        # On a day with no session, recovery starts at 2
 
 
 def _ts(d: date, hh: int = 0, mm: int = 0) -> int:
-    return int(datetime(d.year, d.month, d.day, hh, mm).timestamp())
+    """Epoch seconds for hh:mm on day d, in LOCAL_TZ.
+
+    Must be explicit: on a machine whose local timezone differs from the
+    data's timezone, naive datetimes shift every day boundary and the
+    noon cut-off by the offset — a real bug found 2026-12-01, when an
+    afternoon nap (16:49-17:27) was merged into that night's sleep and
+    sleep performance came out 62.6 instead of 82.1.
+    """
+    return int(datetime(d.year, d.month, d.day, hh, mm, tzinfo=LOCAL_TZ).timestamp())
+
+
+def _local(dt: datetime) -> datetime:
+    """Convert a naive machine-local (UTC on most servers) datetime to
+    LOCAL_TZ, for display only. Internal arithmetic stays naive. """
+    return dt.astimezone(LOCAL_TZ)
 
 
 def merged_night(conn, wake_date: date):
@@ -233,8 +253,8 @@ def compute_sleep(conn, wake_date: date, base_need: float = BASE_NEED_MIN):
         "strain_adder_min": round(strain_adder, 0),
         "nap_credit_min": round(nap_credit, 0),
         "prev_day_strain": prev_strain,
-        "bedtime": datetime.fromtimestamp(night["bedtime_ts"]).strftime("%H:%M"),
-        "wake": datetime.fromtimestamp(night["wake_ts"]).strftime("%H:%M"),
+        "bedtime": datetime.fromtimestamp(night["bedtime_ts"], tz=LOCAL_TZ).strftime("%H:%M"),
+        "wake": datetime.fromtimestamp(night["wake_ts"], tz=LOCAL_TZ).strftime("%H:%M"),
     }
 
 
@@ -309,7 +329,11 @@ def compute_recovery_hours(conn, d: date, now: datetime = None,
             ref = max(ends)
             ref_kind = "last_session_end"
         else:
-            ref = datetime(day.year, day.month, day.day, NO_SESSION_REF_HOUR, 0)
+            # 20:00 in LOCAL_TZ, converted back to the naive frame used
+            # for arithmetic; a naive 20:00 would land 8 h late on a UTC
+            # machine and inflate the remaining hours by up to 8 h.
+            ref = datetime(day.year, day.month, day.day, NO_SESSION_REF_HOUR, 0,
+                           tzinfo=LOCAL_TZ).astimezone(timezone.utc).replace(tzinfo=None)
             ref_kind = "no_session_20h"
         if ref > now:
             # 恢复起点还没到（比如今天 20:00 的兜底起点），这天暂无恢复窗口
@@ -320,7 +344,7 @@ def compute_recovery_hours(conn, d: date, now: datetime = None,
             "date": day.isoformat(),
             "load": load,
             "initial_hours": round(initial, 1),
-            "ref_time": ref.strftime("%Y-%m-%d %H:%M"),
+            "ref_time": _local(ref).strftime("%Y-%m-%d %H:%M"),
             "ref_kind": ref_kind,
             "elapsed_h": round(elapsed_h, 1),
             "remaining": round(rem, 1),
@@ -332,9 +356,9 @@ def compute_recovery_hours(conn, d: date, now: datetime = None,
     ready = now + timedelta(hours=hours)
     return {
         "hours_remaining": hours,
-        "ready_at": ready.strftime("%Y-%m-%d %H:%M"),
-        "ready_label": ("今天 " if ready.date() == now.date() else "明天 ")
-                       + ready.strftime("%H:%M"),
+        "ready_at": _local(ready).strftime("%Y-%m-%d %H:%M"),
+        "ready_label": ("今天 " if _local(ready).date() == _local(now).date() else "明天 ")
+                       + _local(ready).strftime("%H:%M"),
         "basis": basis,
         "note": "估算：load/10 换算初始恢复小时再随时间衰减；非手环原值，"
                 "睡眠缩短作用未计入",
@@ -357,7 +381,11 @@ def main():
                          " (default: current time; mainly for testing)")
     args = ap.parse_args()
     d = date.fromisoformat(args.date)
-    now = datetime.strptime(args.now, "%Y-%m-%d %H:%M") if args.now else None
+    # --now is a wall-clock time in LOCAL_TZ; convert it to the naive
+    # frame the arithmetic uses, so the example reproduces on any machine.
+    now = (datetime.strptime(args.now, "%Y-%m-%d %H:%M")
+           .replace(tzinfo=LOCAL_TZ).astimezone(timezone.utc).replace(tzinfo=None)
+           if args.now else None)
     conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     try:
         sleep = compute_sleep(conn, d, args.base_need_min)
